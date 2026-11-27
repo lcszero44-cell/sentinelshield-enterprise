@@ -1,0 +1,236 @@
+name: DevSecOps Pipeline - SentinelShield Enterprise
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+  PROJECT_NAME: "SentinelShield Enterprise"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # JOB 1: Lint & Static Analysis (Bandit - Security)
+  # ---------------------------------------------------------------------------
+  static-analysis:
+    name: 🔒 Análise Estática de Segurança (Bandit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: ⬇️ Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: 🐍 Configurar Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: 📦 Instalar dependências de desenvolvimento
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: 🔍 Executar Bandit (Análise de Segurança)
+        run: |
+          bandit -r src/ -f json -o bandit-report.json || true
+          bandit -r src/ -f txt
+
+      - name: 📊 Upload relatório Bandit (SARIF)
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: bandit-report.json
+          category: bandit
+
+  # ---------------------------------------------------------------------------
+  # JOB 2: Testes Automatizados (Pytest)
+  # ---------------------------------------------------------------------------
+  test:
+    name: 🧪 Testes Automatizados (Pytest)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: ⬇️ Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: 🐍 Configurar Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: 📦 Instalar dependências de desenvolvimento
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: 🧪 Executar testes com Pytest
+        run: |
+          pytest tests/ -v --tb=short --junitxml=pytest-report.xml
+
+      - name: 📈 Upload relatório de testes
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-report
+          path: pytest-report.xml
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # JOB 3: Validação de Scripts Bash (ShellCheck)
+  # ---------------------------------------------------------------------------
+  shellcheck:
+    name: 🐚 Validação Scripts Bash (ShellCheck)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: ⬇️ Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: 🔧 Instalar ShellCheck
+        run: |
+          sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: ✅ Validar script de hardening
+        run: |
+          shellcheck -x scripts/harden_linux.sh
+
+  # ---------------------------------------------------------------------------
+  # JOB 4: Simulação de Auditoria (Validação Funcional)
+  # ---------------------------------------------------------------------------
+  simulation:
+    name: 🎭 Simulação de Auditoria e Resposta a Incidentes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: ⬇️ Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: 🐍 Configurar Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: 📦 Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: 🎭 Executar Auditoria em Modo Simulação
+        run: |
+          python src/auditor.py --simulate
+
+      - name: 📋 Verificar relatórios gerados
+        run: |
+          ls -la reports/
+          test -f reports/audit_report.json
+          test -f reports/RELATORIO_EXECUTIVO.md
+          echo "✅ Relatórios de auditoria gerados com sucesso"
+
+      - name: 🚨 Executar Detecção de Incidentes
+        run: |
+          python src/incident_responder.py
+
+      - name: 📋 Verificar script de bloqueio
+        run: |
+          test -f reports/firewall_blocklist.sh
+          echo "✅ Script de bloqueio gerado com sucesso"
+          head -30 reports/firewall_blocklist.sh
+
+      - name: 📊 Validar Score de Segurança
+        run: |
+          python -c "
+          import json
+          with open('reports/audit_report.json') as f:
+              data = json.load(f)
+          score = data['summary']['security_score']
+          severity = data['summary']['overall_severity']
+          print(f'Score de Segurança: {score}/100')
+          print(f'Severidade Geral: {severity}')
+          assert 0 <= score <= 100, 'Score inválido'
+          assert severity in ['CRÍTICA', 'ALTA', 'MÉDIA', 'BAIXA'], 'Severidade inválida'
+          print('✅ Validação de score passou')
+          "
+
+  # ---------------------------------------------------------------------------
+  # JOB 5: Build & Release (Opcional - apenas em tags)
+  # ---------------------------------------------------------------------------
+  release:
+    name: 📦 Build e Release
+    runs-on: ubuntu-latest
+    needs: [static-analysis, test, shellcheck, simulation]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+
+    steps:
+      - name: ⬇️ Checkout do repositório
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🐍 Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Criar pacote de distribuição
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+
+      - name: 📤 Criar Release no GitHub
+        uses: softprops/action-gh-release@v1
+        with:
+          files: dist/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # JOB 6: Resumo Final (Dashboard)
+  # ---------------------------------------------------------------------------
+  summary:
+    name: 📋 Resumo do Pipeline
+    runs-on: ubuntu-latest
+    needs: [static-analysis, test, shellcheck, simulation]
+    if: always()
+    permissions:
+      contents: read
+
+    steps:
+      - name: 📊 Status dos Jobs
+        run: |
+          echo "## Resumo do Pipeline DevSecOps - ${{ env.PROJECT_NAME }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| 🔒 Análise Estática (Bandit) | ${{ needs.static-analysis.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🧪 Testes (Pytest) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🐚 ShellCheck | ${{ needs.shellcheck.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🎭 Simulação Funcional | ${{ needs.simulation.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          # Verificar se todos passaram
+          if [[ "${{ needs.static-analysis.result }}" == "success" && \
+                "${{ needs.test.result }}" == "success" && \
+                "${{ needs.shellcheck.result }}" == "success" && \
+                "${{ needs.simulation.result }}" == "success" ]]; then
+            echo "🎉 **Todos os checks passaram!** Pipeline saudável." >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Alguns checks falharam.** Verifique os logs acima." >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
